@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>XLS — заполнение НФА</title>
+    <style>
+      body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; margin: 24px; }
+      .row { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+      .card { border: 1px solid #ddd; border-radius: 10px; padding: 16px; margin: 16px 0; }
+      table { border-collapse: collapse; width: 100%; }
+      th, td { border: 1px solid #ddd; padding: 8px; vertical-align: top; }
+      th { background: #fafafa; position: sticky; top: 0; }
+      input[type="text"] { width: 100%; box-sizing: border-box; padding: 6px 8px; }
+      .muted { color: #666; font-size: 12px; }
+      button { padding: 8px 12px; }
+      select { padding: 6px 8px; }
+    </style>
+  </head>
+  <body>
+    <h2>Заполнение актов (XLS)</h2>
+    <div class="card">
+      <div class="row">
+        <div>
+          <div><b>1) Загрузите файлы</b> (`.xls`) или один ZIP (внутри — `.xls`)</div>
+          <div class="muted">Можно выбрать сразу несколько `.xls`.</div>
+        </div>
+        <input id="zip" type="file" accept=".zip,.xls" multiple />
+        <button id="uploadBtn">Загрузить</button>
+        <a id="downloadLink" href="#" style="display:none;">Скачать заполненные XLS (ZIP)</a>
+      </div>
+    </div>
+
+    <div class="card" id="defaultsCard" style="display:none;">
+      <div><b>2) Быстрые значения “по умолчанию”</b> (применятся ко всем строкам во всех файлах)</div>
+      <div class="row" style="margin-top:10px;">
+        <label>Год выпуска <input id="d_year" type="text" placeholder="например 2020" /></label>
+        <label>Серийный/заводской номер <input id="d_serial" type="text" placeholder="например SN-123 (если одинаковый)" /></label>
+        <label>Состояние <input id="d_condition" type="text" placeholder="например исправное" /></label>
+        <label>Местонахождение <input id="d_location" type="text" placeholder="например склад" /></label>
+        <label>Готовность <input id="d_ready" type="text" placeholder="например готов/не готов" /></label>
+        <label>Ответственный <input id="d_responsible" type="text" /></label>
+        <label>Пользователь <input id="d_user" type="text" /></label>
+        <button id="applyDefaultsBtn">Применить</button>
+      </div>
+      <div class="muted">Если серийники разные — заполняйте их в таблице (у каждой строки свой).</div>
+    </div>
+
+    <div class="card" id="tableCard" style="display:none;">
+      <div>
+        <b>3) Таблица (по файлам)</b>
+        <div class="muted">Редактируйте нужные поля. Изменения сохраняются сразу. Ниже — отдельные таблицы по каждому файлу.</div>
+      </div>
+      <div id="tables"></div>
+    </div>
+
+    <script>
+      let sessionId = null;
+
+      const zipEl = document.getElementById('zip');
+      const uploadBtn = document.getElementById('uploadBtn');
+      const downloadLink = document.getElementById('downloadLink');
+      const tablesEl = document.getElementById('tables');
+      const defaultsCard = document.getElementById('defaultsCard');
+      const tableCard = document.getElementById('tableCard');
+
+      function esc(s) { return (s ?? '').toString().replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;'); }
+
+      async function api(path, opts) {
+        const r = await fetch(path, opts);
+        if (!r.ok) throw new Error(await r.text());
+        return await r.json();
+      }
+
+      uploadBtn.onclick = async () => {
+        if (!zipEl.files.length) return alert('Выберите файлы');
+        const fd = new FormData();
+        let endpoint = null;
+        if (zipEl.files.length === 1 && zipEl.files[0].name.toLowerCase().endsWith('.zip')) {
+          endpoint = '/api/upload_zip';
+          fd.append('file', zipEl.files[0]);
+        } else {
+          endpoint = '/api/upload_files';
+          for (const f of zipEl.files) fd.append('files', f);
+        }
+        const res = await api(endpoint, { method: 'POST', body: fd });
+        sessionId = res.session_id;
+        downloadLink.style.display = '';
+        downloadLink.href = '/api/download_zip?session_id=' + encodeURIComponent(sessionId);
+        defaultsCard.style.display = '';
+        tableCard.style.display = '';
+        await loadAllTables();
+      };
+
+      async function updateCell(filename, rowIndex, field, value) {
+        const fd = new FormData();
+        fd.append('session_id', sessionId);
+        fd.append('filename', filename);
+        fd.append('row_index', rowIndex);
+        fd.append('field', field);
+        fd.append('value', value);
+        await api('/api/update_cell', { method: 'POST', body: fd });
+      }
+
+      async function loadAllTables() {
+        const res = await api('/api/all_rows?session_id=' + encodeURIComponent(sessionId));
+        const rowsByFile = res.rows_by_file || {};
+        const header = ['Наименование', 'Год выпуска', 'Серийный/заводской номер', 'Состояние', 'Местонахождение', 'Готовность', 'Ответственный', 'Пользователь'];
+        const fieldKeys = ['name','year','serial','condition','location','ready','responsible','user'];
+
+        let html = '';
+        for (const filename of res.files || []) {
+          const rows = rowsByFile[filename] || [];
+          html += '<div class=\"card\" style=\"margin-top:12px;\">';
+          html += '<div class=\"row\" style=\"justify-content:space-between;\"><div><b>' + esc(filename) + '</b></div><div class=\"muted\">строк: ' + rows.length + '</div></div>';
+          html += '<div style=\"overflow:auto; max-height: 55vh; margin-top:10px;\">';
+          html += '<table><thead><tr>';
+          for (const h of header) html += '<th>' + esc(h) + '</th>';
+          html += '</tr></thead><tbody>';
+          const mainFields = new Set(['year','serial','condition','location']);
+          const statusFields = new Set(['ready','responsible','user']);
+          for (const r of rows) {
+            html += '<tr>';
+            const rim = r.row_index_main;
+            const ris = r.row_index_status;
+            html += '<td>' + esc(r.name) +
+              '<div class=\"muted\">строка (осн.табл): ' + esc(rim ?? '') + ' / строка (статус): ' + esc(ris ?? '') + '</div></td>';
+            for (const k of fieldKeys.slice(1)) {
+              const v = (r[k] ?? '').toString();
+              let rowIdx = null;
+              if (mainFields.has(k)) rowIdx = rim;
+              if (statusFields.has(k)) rowIdx = ris;
+              html += '<td><input data-file=\"' + esc(filename) + '\" data-row=\"' + esc(rowIdx ?? '') + '\" data-field=\"' + k + '\" type=\"text\" value=\"' + esc(v) + '\" ' + (rowIdx == null ? 'disabled' : '') + ' /></td>';
+            }
+            html += '</tr>';
+          }
+          html += '</tbody></table></div></div>';
+        }
+        tablesEl.innerHTML = html;
+
+        for (const inp of tablesEl.querySelectorAll('input')) {
+          let t = null;
+          inp.addEventListener('input', () => {
+            clearTimeout(t);
+            t = setTimeout(async () => {
+              try {
+                await updateCell(inp.dataset.file, parseInt(inp.dataset.row, 10), inp.dataset.field, inp.value);
+              } catch (e) {
+                console.error(e);
+              }
+            }, 250);
+          });
+        }
+      }
+
+      document.getElementById('applyDefaultsBtn').onclick = async () => {
+        if (!sessionId) return;
+        const fd = new FormData();
+        fd.append('session_id', sessionId);
+        const map = {
+          year: document.getElementById('d_year').value,
+          serial: document.getElementById('d_serial').value,
+          condition: document.getElementById('d_condition').value,
+          location: document.getElementById('d_location').value,
+          ready: document.getElementById('d_ready').value,
+          responsible: document.getElementById('d_responsible').value,
+          user: document.getElementById('d_user').value,
+        };
+        for (const [k,v] of Object.entries(map)) {
+          if (v !== '') fd.append(k, v);
+        }
+        await api('/api/apply_defaults', { method: 'POST', body: fd });
+        await loadAllTables();
+        alert('Применено.');
+      };
+    </script>
+  </body>
+</html>
+

@@ -27,7 +27,7 @@
         </div>
         <input id="zip" type="file" accept=".zip,.xls" multiple />
         <button id="uploadBtn">Загрузить</button>
-        <a id="downloadLink" href="#" style="display:none;">Скачать заполненные XLS (ZIP)</a>
+        <button id="downloadBtn" style="display:none;">Скачать заполненные XLS (ZIP)</button>
       </div>
     </div>
 
@@ -41,6 +41,7 @@
         <label>Готовность <input id="d_ready" type="text" placeholder="например готов/не готов" /></label>
         <label>Ответственный <input id="d_responsible" type="text" /></label>
         <label>Пользователь <input id="d_user" type="text" /></label>
+        <label>Статус объекта <input id="d_status_object" type="text" placeholder="например Используется/Не используется" /></label>
         <button id="applyDefaultsBtn">Применить</button>
       </div>
       <div class="muted">Если серийники разные — заполняйте их в таблице (у каждой строки свой).</div>
@@ -59,7 +60,7 @@
 
       const zipEl = document.getElementById('zip');
       const uploadBtn = document.getElementById('uploadBtn');
-      const downloadLink = document.getElementById('downloadLink');
+      const downloadBtn = document.getElementById('downloadBtn');
       const tablesEl = document.getElementById('tables');
       const defaultsCard = document.getElementById('defaultsCard');
       const tableCard = document.getElementById('tableCard');
@@ -85,8 +86,7 @@
         }
         const res = await api(endpoint, { method: 'POST', body: fd });
         sessionId = res.session_id;
-        downloadLink.style.display = '';
-        downloadLink.href = '/api/download_zip?session_id=' + encodeURIComponent(sessionId);
+        downloadBtn.style.display = '';
         defaultsCard.style.display = '';
         tableCard.style.display = '';
         await loadAllTables();
@@ -105,8 +105,8 @@
       async function loadAllTables() {
         const res = await api('/api/all_rows?session_id=' + encodeURIComponent(sessionId));
         const rowsByFile = res.rows_by_file || {};
-        const header = ['Наименование', 'Год выпуска', 'Серийный/заводской номер', 'Состояние', 'Местонахождение', 'Готовность', 'Ответственный', 'Пользователь'];
-        const fieldKeys = ['name','year','serial','condition','location','ready','responsible','user'];
+        const header = ['Наименование', 'Год выпуска', 'Серийный/заводской номер', 'Состояние', 'Местонахождение', 'Готовность', 'Ответственный', 'Пользователь', 'Статус объекта'];
+        const fieldKeys = ['name','year','serial','condition','location','ready','responsible','user','status_object'];
 
         let html = '';
         for (const filename of res.files || []) {
@@ -118,18 +118,24 @@
           for (const h of header) html += '<th>' + esc(h) + '</th>';
           html += '</tr></thead><tbody>';
           const mainFields = new Set(['year','serial','condition','location']);
-          const statusFields = new Set(['ready','responsible','user']);
+          const readyFields = new Set(['ready']);
+          const statusFields = new Set(['responsible','user','status_object']);
           for (const r of rows) {
             html += '<tr>';
             const rim = r.row_index_main;
             const ris = r.row_index_status;
+            const rir = r.row_index_ready;
             html += '<td>' + esc(r.name) +
-              '<div class=\"muted\">строка (осн.табл): ' + esc(rim ?? '') + ' / строка (статус): ' + esc(ris ?? '') + '</div></td>';
+              '<div class=\"muted\">строка (осн.табл): ' + esc(rim ?? '') + ' / строка (готовность): ' + esc(rir ?? '') + ' / строка (статус): ' + esc(ris ?? '') + '</div></td>';
             for (const k of fieldKeys.slice(1)) {
               const v = (r[k] ?? '').toString();
               let rowIdx = null;
               if (mainFields.has(k)) rowIdx = rim;
-              if (statusFields.has(k)) rowIdx = ris;
+              if (readyFields.has(k)) rowIdx = rir;
+              if (statusFields.has(k)) {
+                // Для responsible и user используем ris, если он есть, иначе rir (из таблицы готовности)
+                rowIdx = ris ?? rir;
+              }
               html += '<td><input data-file=\"' + esc(filename) + '\" data-row=\"' + esc(rowIdx ?? '') + '\" data-field=\"' + k + '\" type=\"text\" value=\"' + esc(v) + '\" ' + (rowIdx == null ? 'disabled' : '') + ' /></td>';
             }
             html += '</tr>';
@@ -153,6 +159,25 @@
         }
       }
 
+      downloadBtn.onclick = async () => {
+        if (!sessionId) return;
+        const url = '/api/download_zip?session_id=' + encodeURIComponent(sessionId);
+        const response = await fetch(url);
+        if (!response.ok) {
+          alert('Ошибка загрузки файла');
+          return;
+        }
+        const blob = await response.blob();
+        const downloadUrl = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = downloadUrl;
+        a.download = 'filled_xls.zip';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        window.URL.revokeObjectURL(downloadUrl);
+      };
+
       document.getElementById('applyDefaultsBtn').onclick = async () => {
         if (!sessionId) return;
         const fd = new FormData();
@@ -165,6 +190,7 @@
           ready: document.getElementById('d_ready').value,
           responsible: document.getElementById('d_responsible').value,
           user: document.getElementById('d_user').value,
+          status_object: document.getElementById('d_status_object').value,
         };
         for (const [k,v] of Object.entries(map)) {
           if (v !== '') fd.append(k, v);

@@ -1,0 +1,11 @@
+name: xls-nfa-filler
+
+services:
+  web:
+    build: .
+    ports:
+      - "9999:9999"
+    container_name: xls-nfa-filler
+    restart: unless-stopped
+    environment:
+      - PYTHONUNBUFFERED=1
